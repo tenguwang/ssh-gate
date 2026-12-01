@@ -1,0 +1,21 @@
+[Unit]
+Description=db-tunnel Multi-Channel SSH Database Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ops
+WorkingDirectory=/opt/db-tunnel
+# 若私钥设置了口令，可将如 CLOUD_ECS_KEY_PASS=... 写入 /opt/db-tunnel/.env (chmod 600)
+EnvironmentFile=-/opt/db-tunnel/.env
+ExecStart=/opt/db-tunnel/db-tunnel -c /opt/db-tunnel/tunnels.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+StandardOutput=append:/opt/db-tunnel/db-tunnel.log
+StandardError=append:/opt/db-tunnel/db-tunnel.log
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

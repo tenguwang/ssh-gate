@@ -1,0 +1,60 @@
+# 本机运行配置模板（本机 -> 内网跳板机 -> 云上 ECS -> 云上内网 RDS）
+# 使用方式：复制为 tunnels.yaml 并填入实际地址、用户名与私钥路径后启动：
+#   ./bin/db-tunnel -c tunnels.yaml
+
+defaults:
+  bind_host: 127.0.0.1          # 本机运行绑定 127.0.0.1，Navicat 直接连 127.0.0.1:<local_port>
+  dial_timeout: 10              # 单跳建立连接超时（秒）
+  server_alive_interval: 30     # SSH 心跳间隔（秒）
+  server_alive_count_max: 3     # 心跳连续失败次数阈值，超过即断开等待自动重连
+  reconnect_delay: 3            # 断线重连基础等待（秒）
+  insecure_ignore_host_key: true
+
+# 1. 可复用的跳板机 / 线上主机定义
+hosts:
+  bastion:
+    host: 192.168.10.12
+    port: 10022
+    user: ops
+    identity_file: ~/.ssh/id_rsa
+
+  cloud_ecs:
+    host: 203.0.113.51
+    port: 10022
+    user: root                  # 按线上实际 SSH 用户名修改（如 root / ubuntu / ops）
+    identity_file: ~/.ssh/id_rsa
+    # 如私钥有口令或必须走密码登录，请用环境变量传入，勿明文写入配置：
+    # passphrase_env: CLOUD_ECS_KEY_PASS
+    # password_env: CLOUD_ECS_SSH_PASS
+
+# 2. 静态 TCP 端口转发通道（直接写 remote: 域名:真实端口，100% 兼容所有 Navicat 版本）
+tunnels:
+  - name: 线上-PG主库
+    enabled: true
+    local_port: 15432           # Navicat 关掉 SSH，常规页直接连 127.0.0.1:15432
+    via: [bastion, cloud_ecs]
+    remote: pg-prod.internal.example.com:5499
+
+  # 同链路扩展其他库（共用同一条 SSH 连接，不额外增加握手开销）
+  - name: 线上-MySQL示例
+    enabled: false
+    local_port: 13306
+    via: [bastion, cloud_ecs]
+    remote: mysql-prod.internal.example.com:3306
+
+  # 单跳通道示例
+  - name: 内网-PG16
+    enabled: false
+    local_port: 25499
+    via: [bastion]
+    remote: 192.168.10.100:5499
+
+# 3. 动态 SOCKS5 代理（可选：无需逐个配置数据库地址，客户端直接填线上内网域名+端口）
+socks5:
+  - name: 线上-动态代理
+    enabled: false
+    local_port: 10801
+    via: [bastion, cloud_ecs]
+    # 可选：开启 SOCKS5 账号密码认证
+    # username: dbproxy
+    # password_env: SOCKS5_PROXY_PASS

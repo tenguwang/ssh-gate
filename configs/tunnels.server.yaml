@@ -1,0 +1,45 @@
+# Linux 跳板机常驻运行配置模板（内网跳板机 -> 云上 ECS -> 云上内网 RDS）
+# 建议部署路径：/opt/db-tunnel/tunnels.yaml，配合 deployments/systemd/db-tunnel.service 常驻运行。
+# 安全提醒：若 bind_host 设为内网 IP，建议配合 ufw/iptables 仅放行办公机 IP 访问转发端口；
+#          若希望零暴露，可将 bind_host 改为 127.0.0.1，Navicat 统一走跳板机 SSH 隧道连接。
+
+defaults:
+  bind_host: 192.168.10.12      # Navicat 直接连 192.168.10.12:<local_port>（关掉 SSH）
+  dial_timeout: 10
+  server_alive_interval: 30
+  server_alive_count_max: 3
+  reconnect_delay: 3
+  insecure_ignore_host_key: true
+
+# 1. 线上跳板机（程序已运行在内网跳板机上，直接跳线上即可）
+hosts:
+  cloud_ecs:
+    host: 203.0.113.51
+    port: 10022
+    user: root                  # 按线上实际 SSH 用户名修改
+    identity_file: ~/.ssh/id_rsa # 当前跳板机上用于登录云上 ECS 的私钥
+    # 若私钥有密码，取消下一行注释，并在同目录 .env 中写 CLOUD_ECS_KEY_PASS=你的私钥密码
+    # passphrase_env: CLOUD_ECS_KEY_PASS
+
+# 2. 多条线上数据库通道（直接写 remote: 域名:真实端口，最简单不易错）
+tunnels:
+  - name: 线上-PG主库
+    enabled: true
+    local_port: 15432           # Navicat 关掉 SSH，直接连 192.168.10.12:15432
+    via: [cloud_ecs]
+    remote: pg-prod.internal.example.com:5499
+
+  - name: 线上-业务库2
+    enabled: false
+    local_port: 13306
+    via: [cloud_ecs]
+    remote: mysql-prod.internal.example.com:3306
+
+# 3. 动态 SOCKS5 代理（可选）
+socks5:
+  - name: 线上-SOCKS5
+    enabled: false
+    local_port: 10801
+    via: [cloud_ecs]
+    # username: dbproxy
+    # password_env: SOCKS5_PROXY_PASS

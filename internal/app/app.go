@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"db-tunnel/internal/config"
-	"db-tunnel/internal/sshpool"
-	"db-tunnel/internal/tunnel"
+	"ssh-gate/internal/config"
+	"ssh-gate/internal/sshpool"
+	"ssh-gate/internal/tunnel"
 )
 
 // Options 定义应用运行参数。
@@ -23,7 +23,7 @@ type Options struct {
 	LogLevel   string
 }
 
-// Run 启动并管理 db-tunnel 完整生命周期。
+// Run 启动并管理 ssh-gate 完整生命周期。
 func Run(opts Options) error {
 	logger := newLogger(opts.LogLevel)
 
@@ -68,7 +68,7 @@ func Run(opts Options) error {
 		warmupChains(ctx, pool, cfg, logger)
 	}
 
-	logger.Info("db-tunnel 已启动（SIGHUP 热重载 / SIGUSR1 查看状态 / Ctrl+C 退出）",
+	logger.Info("ssh-gate 已启动（SIGHUP 热重载 / SIGUSR1 查看状态 / Ctrl+C 退出）",
 		"pid", os.Getpid(),
 		"config", opts.ConfigPath,
 	)
@@ -147,6 +147,11 @@ func warmupChains(ctx context.Context, pool *sshpool.Pool, cfg *config.Config, l
 			seen[s.ChainKey] = s.ResolvedHops
 		}
 	}
+	for _, hp := range cfg.HTTPProxies {
+		if hp.IsEnabled() {
+			seen[hp.ChainKey] = hp.ResolvedHops
+		}
+	}
 	for key, hops := range seen {
 		k, h := key, hops
 		go func() {
@@ -173,6 +178,13 @@ func printConfigSummary(cfg *config.Config) {
 		}
 		fmt.Fprintf(w, "SOCKS5\t%s\t%s\t%s\t%s\n",
 			s.Name, s.ResolvedBindAddr, "动态目标（远端解析）", strings.Join(s.Via, " -> "))
+	}
+	for _, hp := range cfg.HTTPProxies {
+		if !hp.IsEnabled() {
+			continue
+		}
+		fmt.Fprintf(w, "HTTP\t%s\t%s\t%s\t%s\n",
+			hp.Name, hp.ResolvedBindAddr, hp.ResolvedTarget, strings.Join(hp.Via, " -> "))
 	}
 	_ = w.Flush()
 }

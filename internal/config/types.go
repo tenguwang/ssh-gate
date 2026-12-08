@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// DefaultPorts 常见数据库/服务的默认端口映射，便于配置简写。
+// DefaultPorts 常见数据库/Web/中间件服务的默认端口映射，便于配置简写。
 var DefaultPorts = map[string]int{
 	"pg":         5432,
 	"postgres":   5432,
@@ -20,14 +20,20 @@ var DefaultPorts = map[string]int{
 	"mongodb":    27017,
 	"clickhouse": 9000,
 	"ssh":        22,
+	"http":       80,
+	"https":      443,
+	"nacos":      8848,
+	"grafana":    3000,
+	"kibana":     5601,
 }
 
 // Config 为顶层配置文件结构。
 type Config struct {
-	Defaults DefaultsConfig        `yaml:"defaults"`
-	Hosts    map[string]HostConfig `yaml:"hosts"`
-	Tunnels  []TunnelConfig        `yaml:"tunnels"`
-	Socks5   []Socks5Config        `yaml:"socks5"`
+	Defaults    DefaultsConfig        `yaml:"defaults"`
+	Hosts       map[string]HostConfig `yaml:"hosts"`
+	Tunnels     []TunnelConfig        `yaml:"tunnels"`
+	Socks5      []Socks5Config        `yaml:"socks5"`
+	HTTPProxies []HTTPProxyConfig     `yaml:"http_proxies"`
 }
 
 // DefaultsConfig 定义全局默认参数。
@@ -108,6 +114,26 @@ type HopSpec struct {
 	InsecureIgnoreHostKey bool   `json:"insecure_ignore_host_key"`
 }
 
+// HTTPProxyConfig 定义一个经由指定 SSH 链路出口的七层 HTTP/HTTPS 反向代理端口。
+// 适用于 Nacos、Grafana、Kibana 等云上内网 Web 控制台（支持自动改写 Host 头与跳过自签证书校验）。
+type HTTPProxyConfig struct {
+	Name               string   `yaml:"name"`
+	Enabled            *bool    `yaml:"enabled"`
+	BindHost           string   `yaml:"bind_host"`
+	LocalPort          int      `yaml:"local_port"`
+	Via                []string `yaml:"via"`
+	Target             string   `yaml:"target"`
+	HostHeader         string   `yaml:"host_header"`
+	InsecureSkipVerify bool     `yaml:"insecure_skip_verify"`
+
+	// 以下为规范化后的解析字段。
+	ResolvedBindAddr string    `yaml:"-"`
+	ResolvedTarget   string    `yaml:"-"`
+	ResolvedHops     []HopSpec `yaml:"-"`
+	ChainKey         string    `yaml:"-"`
+	Fingerprint      string    `yaml:"-"`
+}
+
 // IsEnabled 返回通道是否启用（未配置时默认 true）。
 func (t TunnelConfig) IsEnabled() bool {
 	return t.Enabled == nil || *t.Enabled
@@ -116,6 +142,11 @@ func (t TunnelConfig) IsEnabled() bool {
 // IsEnabled 返回 SOCKS5 通道是否启用（未配置时默认 true）。
 func (s Socks5Config) IsEnabled() bool {
 	return s.Enabled == nil || *s.Enabled
+}
+
+// IsEnabled 返回 HTTP 反向代理通道是否启用（未配置时默认 true）。
+func (h HTTPProxyConfig) IsEnabled() bool {
+	return h.Enabled == nil || *h.Enabled
 }
 
 // ResolvedPassword 读取 SOCKS5 代理鉴权密码（优先环境变量）。

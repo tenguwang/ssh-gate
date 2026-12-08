@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"db-tunnel/internal/netutil"
+	"ssh-gate/internal/netutil"
 )
 
 const (

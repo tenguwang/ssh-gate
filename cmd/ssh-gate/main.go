@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"db-tunnel/internal/app"
-	"db-tunnel/internal/version"
+	"ssh-gate/internal/app"
+	"ssh-gate/internal/version"
 )
 
 func main() {

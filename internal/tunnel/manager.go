@@ -12,9 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"db-tunnel/internal/config"
-	"db-tunnel/internal/netutil"
-	"db-tunnel/internal/socks5"
+	"ssh-gate/internal/config"
+	"ssh-gate/internal/httpproxy"
+	"ssh-gate/internal/netutil"
+	"ssh-gate/internal/socks5"
 )
 
 // Dialer 抽象 SSH 链路连接池的拨号与清理能力，便于解耦与测试。
@@ -48,15 +49,21 @@ type runningSocks5 struct {
 	srv *socks5.Server
 }
 
-// Manager 统一管理所有 TCP 端口转发通道与 SOCKS5 动态代理，支持增量热重载。
+type runningHTTPProxy struct {
+	cfg config.HTTPProxyConfig
+	srv *httpproxy.Server
+}
+
+// Manager 统一管理所有 TCP 端口转发通道、SOCKS5 动态代理与 HTTP 反向代理，支持增量热重载。
 type Manager struct {
 	mu      sync.Mutex
 	dialer  Dialer
 	logger  *slog.Logger
 	ctx     context.Context
 	cancel  context.CancelFunc
-	tunnels map[string]*runningTunnel // key = ResolvedBindAddr
-	socks   map[string]*runningSocks5 // key = ResolvedBindAddr
+	tunnels map[string]*runningTunnel    // key = ResolvedBindAddr
+	socks   map[string]*runningSocks5    // key = ResolvedBindAddr
+	https   map[string]*runningHTTPProxy // key = ResolvedBindAddr
 }
 
 // NewManager 创建转发管理器。
@@ -72,6 +79,7 @@ func NewManager(parent context.Context, dialer Dialer, logger *slog.Logger) *Man
 		cancel:  cancel,
 		tunnels: make(map[string]*runningTunnel),
 		socks:   make(map[string]*runningSocks5),
+		https:   make(map[string]*runningHTTPProxy),
 	}
 }
 
@@ -93,8 +101,14 @@ func (m *Manager) Apply(cfg *config.Config) error {
 			desiredSocks[s.ResolvedBindAddr] = s
 		}
 	}
+	desiredHTTP := make(map[string]config.HTTPProxyConfig)
+	for _, hp := range cfg.HTTPProxies {
+		if hp.IsEnabled() {
+			desiredHTTP[hp.ResolvedBindAddr] = hp
+		}
+	}
 
-	// 1. 先停掉已删除、禁用或指纹发生变化的 TCP 通道与 SOCKS5 通道（释放旧端口）
+	// 1. 先停掉已删除、禁用或指纹发生变化的通道（释放旧端口）
 	for addr, rt := range m.tunnels {
 		next, exists := desiredTunnels[addr]
 		if !exists || next.Fingerprint != rt.cfg.Fingerprint {
@@ -109,6 +123,14 @@ func (m *Manager) Apply(cfg *config.Config) error {
 			m.logger.Info("停止 SOCKS5 代理", "name", rs.cfg.Name, "listen", addr)
 			_ = rs.srv.Close()
 			delete(m.socks, addr)
+		}
+	}
+	for addr, rh := range m.https {
+		next, exists := desiredHTTP[addr]
+		if !exists || next.Fingerprint != rh.cfg.Fingerprint {
+			m.logger.Info("停止 HTTP 反向代理", "name", rh.cfg.Name, "listen", addr)
+			_ = rh.srv.Close()
+			delete(m.https, addr)
 		}
 	}
 
@@ -150,13 +172,35 @@ func (m *Manager) Apply(cfg *config.Config) error {
 		)
 	}
 
-	// 4. 回收不再被任何活跃通道引用的 SSH 链路
+	// 4. 启动新增或已变更的 HTTP 反向代理
+	for addr, hc := range desiredHTTP {
+		if _, running := m.https[addr]; running {
+			continue
+		}
+		rh, err := m.startHTTPProxy(hc)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		m.https[addr] = rh
+		m.logger.Info("HTTP 反向代理已就绪",
+			"name", hc.Name,
+			"listen", hc.ResolvedBindAddr,
+			"target", hc.ResolvedTarget,
+			"via", strings.Join(hc.Via, " -> "),
+		)
+	}
+
+	// 5. 回收不再被任何活跃通道引用的 SSH 链路
 	activeChains := make(map[string]struct{})
 	for _, rt := range m.tunnels {
 		activeChains[rt.cfg.ChainKey] = struct{}{}
 	}
 	for _, rs := range m.socks {
 		activeChains[rs.cfg.ChainKey] = struct{}{}
+	}
+	for _, rh := range m.https {
+		activeChains[rh.cfg.ChainKey] = struct{}{}
 	}
 	m.dialer.Prune(activeChains)
 
@@ -168,7 +212,7 @@ func (m *Manager) Status() []EntryStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	list := make([]EntryStatus, 0, len(m.tunnels)+len(m.socks))
+	list := make([]EntryStatus, 0, len(m.tunnels)+len(m.socks)+len(m.https))
 	for _, rt := range m.tunnels {
 		list = append(list, EntryStatus{
 			Kind:        "TCP",
@@ -188,6 +232,18 @@ func (m *Manager) Status() []EntryStatus {
 			ListenAddr:  rs.cfg.ResolvedBindAddr,
 			Target:      "动态目标（由远端解析）",
 			Via:         strings.Join(rs.cfg.Via, " -> "),
+			ActiveConns: active,
+			TotalConns:  total,
+		})
+	}
+	for _, rh := range m.https {
+		active, total := rh.srv.Stats()
+		list = append(list, EntryStatus{
+			Kind:        "HTTP",
+			Name:        rh.cfg.Name,
+			ListenAddr:  rh.cfg.ResolvedBindAddr,
+			Target:      rh.cfg.ResolvedTarget,
+			Via:         strings.Join(rh.cfg.Via, " -> "),
 			ActiveConns: active,
 			TotalConns:  total,
 		})
@@ -214,6 +270,10 @@ func (m *Manager) Close() {
 	for addr, rs := range m.socks {
 		_ = rs.srv.Close()
 		delete(m.socks, addr)
+	}
+	for addr, rh := range m.https {
+		_ = rh.srv.Close()
+		delete(m.https, addr)
 	}
 }
 
@@ -250,6 +310,26 @@ func (m *Manager) startSocks5(sc config.Socks5Config) (*runningSocks5, error) {
 		return nil, err
 	}
 	return &runningSocks5{cfg: sc, srv: srv}, nil
+}
+
+func (m *Manager) startHTTPProxy(hc config.HTTPProxyConfig) (*runningHTTPProxy, error) {
+	chainKey := hc.ChainKey
+	hops := hc.ResolvedHops
+	srv := &httpproxy.Server{
+		Name:               hc.Name,
+		ListenAddr:         hc.ResolvedBindAddr,
+		TargetURL:          hc.ResolvedTarget,
+		HostHeader:         hc.HostHeader,
+		InsecureSkipVerify: hc.InsecureSkipVerify,
+		Logger:             m.logger,
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return m.dialer.Dial(ctx, chainKey, hops, network, addr)
+		},
+	}
+	if err := srv.Start(m.ctx); err != nil {
+		return nil, err
+	}
+	return &runningHTTPProxy{cfg: hc, srv: srv}, nil
 }
 
 func (m *Manager) acceptLoop(ctx context.Context, rt *runningTunnel) {

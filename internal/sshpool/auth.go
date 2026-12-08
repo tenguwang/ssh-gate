@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"db-tunnel/internal/config"
+	"ssh-gate/internal/config"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -37,6 +37,11 @@ func (p *Pool) PrepareKeys(cfg *config.Config) error {
 	for _, s := range cfg.Socks5 {
 		if s.IsEnabled() {
 			collect(s.ResolvedHops)
+		}
+	}
+	for _, hp := range cfg.HTTPProxies {
+		if hp.IsEnabled() {
+			collect(hp.ResolvedHops)
 		}
 	}
 

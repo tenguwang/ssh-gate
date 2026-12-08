@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"db-tunnel/internal/config"
+	"ssh-gate/internal/config"
 )
 
 type mockDialer struct {

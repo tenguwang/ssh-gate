@@ -1,0 +1,21 @@
+[Unit]
+Description=ssh-gate Multi-Hop SSH Proxy Gateway (TCP / SOCKS5 / HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ops
+WorkingDirectory=/opt/ssh-gate
+# 若私钥设置了口令，可将如 CLOUD_ECS_KEY_PASS=... 写入 /opt/ssh-gate/.env (chmod 600)
+EnvironmentFile=-/opt/ssh-gate/.env
+ExecStart=/opt/ssh-gate/ssh-gate -c /opt/ssh-gate/tunnels.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+StandardOutput=append:/opt/ssh-gate/ssh-gate.log
+StandardError=append:/opt/ssh-gate/ssh-gate.log
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

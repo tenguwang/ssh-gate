@@ -1,4 +1,4 @@
-module db-tunnel
+module ssh-gate
 
 go 1.27.2
 

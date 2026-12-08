@@ -11,5 +11,5 @@ var (
 
 // String 返回格式化的版本信息。
 func String() string {
-	return fmt.Sprintf("db-tunnel %s (commit: %s, built: %s)", Version, Commit, BuildTime)
+	return fmt.Sprintf("ssh-gate %s (commit: %s, built: %s)", Version, Commit, BuildTime)
 }

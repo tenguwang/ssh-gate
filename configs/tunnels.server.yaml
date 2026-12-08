@@ -1,5 +1,5 @@
 # Linux 跳板机常驻运行配置模板（内网跳板机 -> 云上 ECS -> 云上内网 RDS）
-# 建议部署路径：/opt/db-tunnel/tunnels.yaml，配合 deployments/systemd/db-tunnel.service 常驻运行。
+# 建议部署路径：/opt/ssh-gate/tunnels.yaml，配合 deployments/systemd/ssh-gate.service 常驻运行。
 # 安全提醒：若 bind_host 设为内网 IP，建议配合 ufw/iptables 仅放行办公机 IP 访问转发端口；
 #          若希望零暴露，可将 bind_host 改为 127.0.0.1，Navicat 统一走跳板机 SSH 隧道连接。
 
@@ -43,3 +43,14 @@ socks5:
     via: [cloud_ecs]
     # username: dbproxy
     # password_env: SOCKS5_PROXY_PASS
+
+# 4. 七层 HTTP/HTTPS 反向代理（可选：适用于 Nacos/Grafana/Kibana 等 Web 控制台）
+# 自动改写 Host 头与内网重定向，支持跳过自签证书校验
+http_proxies:
+  - name: 线上-Nacos控制台
+    enabled: false
+    local_port: 18848           # 浏览器直接访问 http://192.168.10.12:18848/nacos
+    via: [cloud_ecs]
+    target: http://127.0.0.1:8848
+    # host_header: nacos.internal.example.com  # 若云上挂了 Nginx 按域名分流，可显式指定 Host 头
+    insecure_skip_verify: true

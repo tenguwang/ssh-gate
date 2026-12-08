@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"db-tunnel/internal/config"
+	"ssh-gate/internal/config"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"

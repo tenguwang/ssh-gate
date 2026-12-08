@@ -37,6 +37,12 @@ socks5:
   - name: cloud-socks
     local_port: 10801
     via: [bastion, cloud_ecs]
+http_proxies:
+  - name: nacos-web
+    local_port: 18848
+    via: [bastion, cloud_ecs]
+    target: http://nacos.internal.example.com:8848
+    insecure_skip_verify: true
 `
 	cfg, err := Parse([]byte(raw))
 	if err != nil {
@@ -59,6 +65,12 @@ socks5:
 	}
 	if cfg.Tunnels[0].ChainKey != cfg.Socks5[0].ChainKey {
 		t.Fatalf("SOCKS5 与 TCP 相同 via 应共享 ChainKey")
+	}
+	if len(cfg.HTTPProxies) != 1 || cfg.HTTPProxies[0].ResolvedTarget != "http://nacos.internal.example.com:8848" {
+		t.Fatalf("HTTPProxy 解析失败: %+v", cfg.HTTPProxies)
+	}
+	if cfg.Tunnels[0].ChainKey != cfg.HTTPProxies[0].ChainKey {
+		t.Fatalf("HTTPProxy 与 TCP 相同 via 应共享 ChainKey")
 	}
 }
 

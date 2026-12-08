@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -161,6 +162,48 @@ func (c *Config) normalizeAndValidate() error {
 		}{s.ResolvedBindAddr, s.ChainKey, s.Username, pwd})
 	}
 
+	for i := range c.HTTPProxies {
+		hp := &c.HTTPProxies[i]
+		if strings.TrimSpace(hp.Name) == "" {
+			hp.Name = fmt.Sprintf("http-%d", i+1)
+		}
+		if !hp.IsEnabled() {
+			continue
+		}
+		if hp.LocalPort < 1 || hp.LocalPort > 65535 {
+			return fmt.Errorf("HTTP 代理 [%s] 的 local_port(%d) 无效，需在 1~65535 之间", hp.Name, hp.LocalPort)
+		}
+		bindHost := hp.BindHost
+		if bindHost == "" {
+			bindHost = c.Defaults.BindHost
+		}
+		hp.ResolvedBindAddr = net.JoinHostPort(bindHost, strconv.Itoa(hp.LocalPort))
+		if prev, exists := usedBindAddrs[hp.ResolvedBindAddr]; exists {
+			return fmt.Errorf("监听地址冲突：%s 同时被 [%s] 与 [%s] 使用", hp.ResolvedBindAddr, prev, hp.Name)
+		}
+		usedBindAddrs[hp.ResolvedBindAddr] = hp.Name
+
+		targetURL, err := resolveHTTPTarget(hp.Target)
+		if err != nil {
+			return fmt.Errorf("HTTP 代理 [%s] target 配置错误: %w", hp.Name, err)
+		}
+		hp.ResolvedTarget = targetURL
+
+		hops, chainKey, err := c.resolveVia(hp.Via, defaultIgnoreHostKey)
+		if err != nil {
+			return fmt.Errorf("HTTP 代理 [%s] 链路配置错误: %w", hp.Name, err)
+		}
+		hp.ResolvedHops = hops
+		hp.ChainKey = chainKey
+		hp.Fingerprint = hashStruct(struct {
+			Bind       string
+			Target     string
+			HostHeader string
+			Insecure   bool
+			Chain      string
+		}{hp.ResolvedBindAddr, hp.ResolvedTarget, hp.HostHeader, hp.InsecureSkipVerify, hp.ChainKey})
+	}
+
 	return nil
 }
 
@@ -251,6 +294,27 @@ func resolveRemoteAddr(remote, remoteHost string, remotePort int, dbType string)
 		return "", errors.New("缺少有效的 remote_port（也可通过 type: pg/mysql/redis 等自动补全默认端口）")
 	}
 	return net.JoinHostPort(remoteHost, strconv.Itoa(port)), nil
+}
+
+func resolveHTTPTarget(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("必须填写 target（例如 http://127.0.0.1:8848）")
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("无效的 URL %q: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("仅支持 http 或 https 协议，收到: %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("target 缺少主机名: %q", raw)
+	}
+	return u.String(), nil
 }
 
 // ExpandHome 将路径开头的 ~ 展开为当前用户的 HOME 目录。

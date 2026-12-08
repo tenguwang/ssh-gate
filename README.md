@@ -5,34 +5,63 @@
 ## 1. 这个工具是干嘛的？
 
 当你遇到下面这种情况时，就该用 `ssh-gate`：
-- 线上数据库在内网（比如云厂商内网 RDS），只能通过某台线上跳板机访问；
-- 线上跳板机又限制了 SSH 来源 IP（比如只允许公司内网堡垒机 `192.168.10.12` 访问）；
-- 你手上有好几个线上库，每次用 Navicat 都要配一堆复杂的多跳 SSH，非常麻烦。
+- 线上数据库（RDS / Redis）或内部控制台（Nacos / Grafana / Kibana）部署在云上内网，安全组不允许对公网开放业务端口；
+- 线上跳板机限制了 SSH 来源 IP（例如仅放行公司固定出口或内网堡垒机 `192.168.10.12`）；
+- 手上有多套云上环境和服务，在 Navicat 或浏览器里反复配置多跳 SSH 隧道非常繁琐。
 
-`ssh-gate` 帮你把**多条线上数据库通道**统一映射成简单的本地/内网端口，Navicat 直接连端口就行，**不用再配 SSH 隧道**。
+`ssh-gate` 帮你把**云上多套数据库与 Web 控制台**统一映射为本地或内网端口，客户端直连即可，**无需再单独配 SSH 隧道**。
 
 ### 流量走向一览
 
-- **方式一：装在内网跳板机上（最推荐，电脑零配置，全天常驻）**
-  ```text
-  你电脑 Navicat  ──(连 192.168.10.12:15432，关掉 SSH)──▶  跳板机(运行 ssh-gate)
-                                                              │
-                                                     (SSH 加密隧道复用)
-                                                              ▼
-                                                       线上服务器(cloud_ecs)
-                                                              │
-                                                              ▼
-                                                线上内网数据库(如 RDS:5499)
-  ```
+#### 方式一：部署在内网跳板机上（最推荐，电脑零配置，全天常驻）
 
-- **方式二：装在你自己电脑上（Mac/Linux，打开就用，关掉就断）**
-  ```text
-  你电脑 Navicat  ──(连 127.0.0.1:15432，关掉 SSH)──▶  本机 ssh-gate
-                                                            │
-                                           (两跳 SSH: 192.168.10.12 → 线上服务器)
-                                                            ▼
-                                              线上内网数据库(如 RDS:5499)
-  ```
+```mermaid
+flowchart LR
+    subgraph Office["办公网（本机客户端）"]
+        Navicat["Navicat / psql"]
+        Browser["浏览器"]
+    end
+
+    subgraph Bastion["公司内网跳板机 (192.168.10.12)"]
+        Gate["ssh-gate 常驻服务\nTCP :15432 | HTTP :18848 | SOCKS5 :10801"]
+    end
+
+    subgraph Cloud["云上私网 VPC（安全组仅放行 SSH）"]
+        ECS["云上跳板机 (203.0.113.51:10022)"]
+        RDS["云上内网 RDS\npg-prod.internal:5499"]
+        Nacos["云上内网 Nacos\n127.0.0.1:8848"]
+    end
+
+    Navicat -->|"直连 192.168.10.12:15432 (关掉 SSH)"| Gate
+    Browser -->|"访问 http://192.168.10.12:18848/nacos"| Gate
+    Gate ==>|"单条 SSH 加密隧道多路复用"| ECS
+    ECS -->|"VPC 内网访问"| RDS
+    ECS -->|"VPC 内网访问"| Nacos
+```
+
+#### 方式二：运行在自己电脑上（Mac / Linux，打开即用）
+
+```mermaid
+flowchart LR
+    subgraph Local["本机电脑 (127.0.0.1)"]
+        Client["Navicat / 浏览器"]
+        LocalGate["ssh-gate\n:15432 / :18848"]
+    end
+
+    subgraph Corp["公司内网"]
+        Jump["内网堡垒机 (192.168.10.12:10022)"]
+    end
+
+    subgraph Cloud["云上私网 VPC"]
+        ECS["云上跳板机 (203.0.113.51:10022)"]
+        Target["内网 RDS / Nacos Web"]
+    end
+
+    Client -->|"直连 127.0.0.1:端口"| LocalGate
+    LocalGate ==>|"SSH 第 1 跳"| Jump
+    Jump ==>|"SSH 第 2 跳"| ECS
+    ECS -->|"VPC 内网访问"| Target
+```
 
 ---
 

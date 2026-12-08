@@ -67,33 +67,33 @@ chmod 750 /opt/ssh-gate/ssh-gate
 
 ### 第 2 步：写配置文件 `/opt/ssh-gate/tunnels.yaml`
 
-配置文件只分三块：**全局设置 (`defaults`)**、**线上跳板机 (`hosts`)**、**数据库通道 (`tunnels`)**。
+配置文件按模块分成四块：**全局设置 (`defaults`)**、**跳板机 (`hosts`)**、**TCP 端口转发 (`tunnels`)**、**Web 反向代理 (`http_proxies`，按需开启)**。
 
 直接照抄下面的模板，把尖括号 `<...>` 里的内容换成你自己的即可：
 
 ```yaml
 defaults:
-  bind_host: 192.168.10.12        # 监听在这台跳板机的内网 IP 上（Navicat 就连这个 IP）
-  dial_timeout: 10              # 连接超时（秒）
-  server_alive_interval: 30     # 每 30 秒发一次心跳，防止隧道断线
-  server_alive_count_max: 3     # 连续 3 次心跳失败自动断开并重连
+  bind_host: 192.168.10.12        # 监听在这台跳板机的内网 IP 上（Navicat / 浏览器就访问这个 IP）
+  dial_timeout: 10                # 连接超时（秒）
+  server_alive_interval: 30       # 每 30 秒发一次心跳，防止隧道断线
+  server_alive_count_max: 3       # 连续 3 次心跳失败自动断开并重连
   reconnect_delay: 3
   insecure_ignore_host_key: true
 
-# 1. 定义线上跳板机（写一次，下面多个数据库通道都可以复用）
+# 1. 定义线上跳板机（写一次，下面多条数据库和 Web 通道都可以复用同一条 SSH 连接）
 hosts:
-  cloud_ecs:                                    # 自定义别名，随便起，下面 via 引用这个名字
-    host: 203.0.113.51                    # 线上服务器公网 IP
-    port: 10022                            # 线上服务器 SSH 端口
-    user: <线上SSH用户名>                   # 例如 ops / root / ubuntu
-    identity_file: ~/.ssh/id_rsa           # 这台跳板机上用来登录线上服务器的私钥
+  cloud_ecs:                                    # 自定义别名，下面 via 引用这个名字
+    host: 203.0.113.51                          # 线上服务器公网 IP
+    port: 10022                                 # 线上服务器 SSH 端口
+    user: <线上SSH用户名>                        # 例如 ops / root / ubuntu
+    identity_file: ~/.ssh/id_rsa                # 这台跳板机上用来登录线上服务器的私钥
     passphrase_env: CLOUD_ECS_KEY_PASS          # 如果私钥有密码，写环境变量名（与 .env 对应）；无密码可删掉这行
 
-# 2. 定义数据库通道（每加一个库，复制下面 5 行改个端口和地址就行）
+# 2. 定义 TCP 转发通道（适合 PostgreSQL / MySQL / Redis 等数据库或任意 TCP 服务）
 tunnels:
   - name: 线上-PG主库
-    enabled: true                          # true=启用，false=临时关闭
-    local_port: 15432                      # 你自己定一个不冲突的端口，Navicat 就连这个端口
+    enabled: true                               # true=启用，false=临时关闭
+    local_port: 15432                           # 你自己定一个不冲突的端口，Navicat 就连这个端口
     via: [cloud_ecs]                            # 走上面 hosts 里定义的跳板机别名
     remote: pg-prod.internal.example.com:5499   # 线上数据库真实地址:真实端口
 
@@ -102,11 +102,21 @@ tunnels:
     local_port: 13306
     via: [cloud_ecs]
     remote: mysql-prod.internal.example.com:3306
+
+# 3. 定义 HTTP/HTTPS 反向代理（适合 Nacos / Grafana / Kibana 等云上内网 Web 页面，按需启用）
+http_proxies:
+  - name: 线上-Nacos控制台
+    enabled: true
+    local_port: 18848                           # 浏览器直接访问 http://192.168.10.12:18848/nacos
+    via: [cloud_ecs]
+    target: http://127.0.0.1:8848               # 云上内网 Web 服务地址（支持 http:// 或 https://）
+    # host_header: nacos.internal.example.com   # 可选：若云上挂了 Nginx 按域名分流，填对应域名
+    insecure_skip_verify: true                  # 可选：target 为 https 且使用自签证书时设为 true
 ```
 
 > **新手最容易搞混的两个端口**：
-> - `local_port`（如 `15432`）= **入口端口**，是你自己在 **Navicat 里填的端口**，多个库不能重复。
-> - `remote` 里的端口（如 `:5499`）= **线上数据库真实端口**，直接写成 `域名:端口` 最简单、不容易出错。
+> - `local_port`（如 `15432`、`18848`）= **入口端口**，是你自己在 **Navicat 或浏览器里访问的端口**，所有通道不能重复。
+> - `remote` / `target` 里的端口（如 `:5499`、`:8848`）= **线上服务的真实端口**。
 
 ### 第 3 步：配置私钥密码文件 `/opt/ssh-gate/.env`（私钥无密码可跳过）
 
@@ -140,8 +150,9 @@ cd /opt/ssh-gate
 ```text
 配置文件校验通过: tunnels.yaml
 
-类型  名称          监听地址            目标地址                                                             跳板链路
-TCP   线上-PG主库  192.168.10.12:15432   pg-prod.internal.example.com:5499  cloud_ecs
+类型   名称             监听地址                 目标地址                            跳板链路
+TCP   线上-PG主库       192.168.10.12:15432     pg-prod.internal.example.com:5499   cloud_ecs
+HTTP  线上-Nacos控制台   192.168.10.12:18848     http://127.0.0.1:8848               cloud_ecs
 ```
 
 确认无误后，手动加载 `.env` 前台试跑：
@@ -260,23 +271,22 @@ socks5:
 
 重载后，在 Navicat 的**代理设置**里选 `SOCKS5`，填入 `192.168.10.12:10801`，常规页直接填线上数据库**真实的域名和端口**即可，以后线上加新库不用改配置文件。
 
-### 6.2 代理云上内网 Web 页面（如 Nacos、Grafana、Kibana）
+### 6.2 `http_proxies` 字段完整说明（代理 Nacos、Grafana、Kibana 等 Web 页面）
 
-安全组无需对公网开放 `8848` 等端口，走已有的 SSH 跳板链路即可访问，提供两种写法：
+安全组无需对公网开放 `8848` 等端口，走已有的 SSH 跳板链路即可访问：
 
-- **纯 TCP 转发（最简单，适合直接暴露 `IP:8848` 的 Nacos）**：在 `tunnels:` 下追加一条 `remote: 127.0.0.1:8848`，浏览器访问 `http://192.168.10.12:18848/nacos`。
-- **七层 HTTP/HTTPS 反向代理（适合前面挂了 Nginx 域名路由或自签 HTTPS 的 Web 页面）**：在 `http_proxies:` 下追加：
-  ```yaml
-  http_proxies:
-    - name: 线上-Nacos控制台
-      enabled: true
-      local_port: 18848
-      via: [cloud_ecs]
-      target: http://127.0.0.1:8848
-      # host_header: nacos.internal.example.com  # 如远端 Nginx 按域名分流可指定 Host 头
-      insecure_skip_verify: true
-  ```
-  重载后浏览器直接打开 `http://192.168.10.12:18848/nacos`（自动改写 `Host` 头与内网 302 跳转地址）。
+| 字段 | 必填 | 说明 |
+| :--- | :--- | :--- |
+| `name` | 否 | 通道名称，方便在日志和状态表里辨认 |
+| `enabled` | 否 | 是否启用，默认 `true`，设 `false` 可临时关闭 |
+| `bind_host` | 否 | 单独指定监听 IP，不写默认继承 `defaults.bind_host` |
+| `local_port` | **是** | 本地/跳板机监听端口（如 `18848`），浏览器就访问这个端口 |
+| `via` | **是** | 跳板链路列表（引用 `hosts` 里的别名，支持单跳和多跳） |
+| `target` | **是** | 云上内网 Web 地址，支持 `http://` 或 `https://`（如 `http://127.0.0.1:8848`） |
+| `host_header` | 否 | 强制改写发往后端的 `Host` 请求头（云上挂了按域名分流的 Nginx/Ingress 时使用，默认自动取 `target` 里的主机名） |
+| `insecure_skip_verify` | 否 | 当 `target` 是 `https://` 且使用自签证书时设为 `true` 跳过证书校验 |
+
+> **提示**：如果远端 Web 返回了指向内网域名的 `301/302` 重定向（例如 `http://nacos.internal:8848/nacos/`），`ssh-gate` 会自动改写为相对路径 `/nacos/`，防止浏览器跳转到不可达的内网地址。
 
 ### 6.3 如果某台线上服务器只能用密码登录（没有私钥）
 
